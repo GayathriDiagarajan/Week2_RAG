@@ -1,0 +1,155 @@
+{
+  "name": "2 - Generate Test Cases (RAG Chat)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "testcase-chat",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "a0000000-0000-0000-0000-000000000001",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-900, 0],
+      "webhookId": "testcase-chat",
+      "notes": "POST { query, sessionId, docType }."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5678/webhook/retrieve",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify(Object.assign({ query: $json.body.query, topK: 6 }, ($json.body.docType ? { docType: $json.body.docType } : {}))) }}",
+        "options": {}
+      },
+      "id": "a0000000-0000-0000-0000-000000000002",
+      "name": "Retrieve (hybrid)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-680, 0],
+      "notes": "Calls the shared 0 - Retriever service (dense + sparse + RRF + rerank). No credentials needed here."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Read the shared retriever's response -> grounding context + quality + refusal decision.\nconst data = $input.first().json;\nconst reranked = data.reranked || [];\nconst dense = data.dense || [];\nconst cosineScores = dense.map(d => d.score).filter(s => typeof s === 'number');\nconst topScore = cosineScores.length ? Math.max(...cosineScores) : null;\nconst avgScore = cosineScores.length ? Number((cosineScores.reduce((a, b) => a + b, 0) / cosineScores.length).toFixed(4)) : null;\nconst topRerankScore = reranked.length ? reranked[0].rerankScore : null;\nconst weakGrounding = topScore === null ? true : topScore < 0.45;\n// REFUSAL: if the cross-encoder finds nothing relevant, refuse instead of hallucinating.\nconst refuse = reranked.length === 0 || (topRerankScore !== null ? topRerankScore < 0.15 : true);\nconst context = reranked.map((r, i) => `### Match ${i + 1} (rerank ${r.rerankScore}, dense#${r.denseRank}, sparse#${r.sparseRank}) - ${r.source}\\n${r.content}`).join('\\n\\n');\nconst body = $('Webhook').first().json.body || {};\nreturn [{ json: {\n  query: body.query || '',\n  sessionId: body.sessionId || 'default',\n  filter: body.docType || null,\n  context,\n  retrieval: reranked.map(r => ({ rank: r.rank, rerankScore: r.rerankScore, denseRank: r.denseRank, sparseRank: r.sparseRank, source: r.source, docType: r.docType, snippet: r.snippet })),\n  topScore, avgScore, topRerankScore, weakGrounding, refuse\n} }];"
+      },
+      "id": "a0000000-0000-0000-0000-000000000004",
+      "name": "Build Context + Confidence",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-460, 0]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": { "caseSensitive": true, "typeValidation": "loose", "version": 2 },
+          "conditions": [
+            { "id": "refuse-cond", "leftValue": "={{ $json.refuse }}", "rightValue": "", "operator": { "type": "boolean", "operation": "true", "singleValue": true } }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "a0000000-0000-0000-0000-000000000012",
+      "name": "Relevant context?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [-240, 0],
+      "notes": "TRUE = refuse (no relevant context). FALSE = generate."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// REFUSAL path: retrieval found nothing relevant, so we do NOT call the LLM.\nconst ctx = $('Build Context + Confidence').first().json;\nconst answer = '> \\ud83d\\udeab **No relevant historic test cases found.**\\n\\nI could not find historic test cases close enough to this request to ground a reliable answer, so I am not generating test cases (to avoid fabricating steps).\\n\\n**Try:** rephrase using terms from your historic test cases, remove the metadata filter, or ingest cases that cover this area.';\nreturn [{ json: {\n  answer,\n  testCases: [],\n  query: ctx.query,\n  filter: ctx.filter,\n  retrieval: ctx.retrieval || [],\n  confidence: { topScore: ctx.topScore, avgScore: ctx.avgScore, topRerankScore: ctx.topRerankScore, weakGrounding: true },\n  refused: true,\n  failureAnalysis: 'Refused: best rerank relevance below threshold (0.15). The knowledge base does not appear to cover this request.'\n} }];"
+      },
+      "id": "a0000000-0000-0000-0000-000000000013",
+      "name": "Refusal Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-20, -200]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=User request (one-liner): {{ $json.query }}\n\nRetrieved historic test cases and reference context (grounding + style guide):\n--- BEGIN CONTEXT ---\n{{ $json.context }}\n--- END CONTEXT ---\n\nReturn ONLY the JSON object now.",
+        "options": {
+          "systemMessage": "You are a senior QA test-case author. You output test cases as a SINGLE JSON object that matches the team's style.\n\nReturn ONLY valid JSON. No markdown, no code fences, no text before or after. Use this exact shape:\n{\n  \"summary\": \"one-line note about what you generated\",\n  \"testCases\": [\n    {\n      \"requirementId\": \"...\",\n      \"testCaseId\": \"TC <next number>\",\n      \"scenario\": \"...\",\n      \"module\": \"...\",\n      \"domain\": \"...\",\n      \"steps\": [ { \"step\": \"...\", \"expected\": \"...\" } ]\n    }\n  ]\n}\n\nRULES:\n1. Ground your output ONLY in the RETRIEVED historic test cases in the context. Reuse their phrasing and the module/domain they belong to.\n2. If the context does NOT cover the request, return an empty testCases array and say so in 'summary'. Do NOT invent a flow from scratch.\n3. testCaseId: suggest the next free number after the highest seen in the context.\n4. Begin a flow with login and end with a clear verification + an 'End of flow' step, mirroring the examples.\n5. If the request implies several scenarios (positive / negative / edge), return one object per scenario.\n6. Do not invent locators or credentials beyond the context; reuse the same sample values when present.\n7. Output the JSON object and nothing else."
+        }
+      },
+      "id": "a0000000-0000-0000-0000-000000000005",
+      "name": "AI Agent",
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 1.7,
+      "position": [-20, 60]
+    },
+    {
+      "parameters": {
+        "model": { "__rl": true, "value": "meta-llama/Llama-3.3-70B-Instruct", "mode": "list", "cachedResultName": "meta-llama/Llama-3.3-70B-Instruct" },
+        "options": { "temperature": 0.2 }
+      },
+      "id": "a0000000-0000-0000-0000-000000000006",
+      "name": "OpenAI Chat Model",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.2,
+      "position": [-80, 280],
+      "notes": "OpenAI credential with Base URL = Nebius (https://api.tokenfactory.nebius.com/v1). Model: meta-llama/Llama-3.3-70B-Instruct."
+    },
+    {
+      "parameters": {
+        "sessionIdType": "customKey",
+        "sessionKey": "={{ $('Webhook').first().json.body.sessionId || 'default' }}",
+        "contextWindowLength": 8
+      },
+      "id": "a0000000-0000-0000-0000-000000000007",
+      "name": "Chat Memory",
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.3,
+      "position": [100, 280]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Parse the LLM JSON, render markdown for chat, and pass retrieval metadata to the UI.\nconst agent = $input.first().json;\nconst ctx = $('Build Context + Confidence').first().json;\nlet parsed = agent.output ?? agent.text ?? agent;\nif (typeof parsed === 'string') {\n  let s = parsed.trim();\n  s = s.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();\n  const a = s.indexOf('{');\n  const b = s.lastIndexOf('}');\n  if (a !== -1 && b !== -1) s = s.slice(a, b + 1);\n  try { parsed = JSON.parse(s); } catch (e) { parsed = { summary: parsed, testCases: [] }; }\n}\nconst testCases = Array.isArray(parsed.testCases) ? parsed.testCases : [];\nconst esc = (s) => String(s ?? '').replace(/\\|/g, '\\\\|').replace(/\\n/g, ' ');\nlet md = '';\nif (ctx.weakGrounding) md += '> \\u26a0\\ufe0f Weak grounding \\u2014 generated from limited historic context.\\n\\n';\nif (parsed.summary) md += parsed.summary + '\\n\\n';\nfor (const tc of testCases) {\n  md += `### ${tc.testCaseId || ''}: ${tc.scenario || ''}\\n`;\n  md += `**Requirement:** ${tc.requirementId || ''} \\u00b7 **Module:** ${tc.module || ''} \\u00b7 **Domain:** ${tc.domain || ''}\\n\\n`;\n  md += '| # | Test Step | Expected Result |\\n| - | --------- | --------------- |\\n';\n  (tc.steps || []).forEach((s, i) => { md += `| ${i + 1} | ${esc(s.step)} | ${esc(s.expected)} |\\n`; });\n  md += '\\n';\n}\nif (!md.trim()) md = '_(no test cases generated)_';\nreturn [{ json: {\n  answer: md,\n  testCases,\n  query: ctx.query,\n  filter: ctx.filter,\n  retrieval: ctx.retrieval || [],\n  confidence: { topScore: ctx.topScore, avgScore: ctx.avgScore, topRerankScore: ctx.topRerankScore, weakGrounding: ctx.weakGrounding },\n  refused: false,\n  failureAnalysis: ctx.weakGrounding\n    ? 'Weak grounding: the best historic match has low similarity.'\n    : 'OK: retrieved historic test cases are strongly relevant to this request.'\n} }];"
+      },
+      "id": "a0000000-0000-0000-0000-000000000008",
+      "name": "Assemble Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [200, 60]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "a0000000-0000-0000-0000-000000000009",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [420, 0]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Retrieve (hybrid)", "type": "main", "index": 0 }]] },
+    "Retrieve (hybrid)": { "main": [[{ "node": "Build Context + Confidence", "type": "main", "index": 0 }]] },
+    "Build Context + Confidence": { "main": [[{ "node": "Relevant context?", "type": "main", "index": 0 }]] },
+    "Relevant context?": {
+      "main": [
+        [{ "node": "Refusal Response", "type": "main", "index": 0 }],
+        [{ "node": "AI Agent", "type": "main", "index": 0 }]
+      ]
+    },
+    "Refusal Response": { "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]] },
+    "OpenAI Chat Model": { "ai_languageModel": [[{ "node": "AI Agent", "type": "ai_languageModel", "index": 0 }]] },
+    "Chat Memory": { "ai_memory": [[{ "node": "AI Agent", "type": "ai_memory", "index": 0 }]] },
+    "AI Agent": { "main": [[{ "node": "Assemble Response", "type": "main", "index": 0 }]] },
+    "Assemble Response": { "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}

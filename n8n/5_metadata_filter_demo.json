@@ -1,0 +1,77 @@
+{
+  "name": "5 - Metadata Filter Demo",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "rag-filter",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "d0000000-0000-0000-0000-000000000001",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-700, 0],
+      "webhookId": "rag-filter",
+      "notes": "POST { query, topN, docType }. Runs hybrid retrieval with NO filter and WITH a docType filter."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5678/webhook/retrieve",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ query: $json.body.query, topK: Number($json.body.topN) || 8 }) }}",
+        "options": {}
+      },
+      "id": "d0000000-0000-0000-0000-000000000002",
+      "name": "Retrieve Unfiltered",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-480, -100]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5678/webhook/retrieve",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ query: $('Webhook').first().json.body.query, topK: Number($('Webhook').first().json.body.topN) || 8, docType: $('Webhook').first().json.body.docType || 'testcase' }) }}",
+        "options": {}
+      },
+      "id": "d0000000-0000-0000-0000-000000000003",
+      "name": "Retrieve Filtered",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-260, 0]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const u = ($('Retrieve Unfiltered').first().json.reranked) || [];\nconst f = ($('Retrieve Filtered').first().json.reranked) || [];\nconst norm = (arr) => arr.map(r => ({ rank: r.rank, score: r.rerankScore, docType: r.docType, source: r.source, snippet: r.snippet }));\nconst unfiltered = norm(u);\nconst filtered = norm(f);\nconst counts = {};\nunfiltered.forEach(r => { const t = r.docType || 'unknown'; counts[t] = (counts[t] || 0) + 1; });\nconst body = $('Webhook').first().json.body || {};\nreturn [{ json: {\n  query: body.query || '',\n  filter: { docType: body.docType || 'testcase' },\n  params: { embeddingModel: 'embed-english-v3.0', reranker: 'cohere rerank-v3.5', topK: Number(body.topN) || 8 },\n  unfilteredCounts: counts,\n  unfiltered,\n  filtered,\n} }];"
+      },
+      "id": "d0000000-0000-0000-0000-000000000004",
+      "name": "Compare",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-40, 0]
+    },
+    {
+      "parameters": { "respondWith": "json", "responseBody": "={{ $json }}", "options": {} },
+      "id": "d0000000-0000-0000-0000-000000000005",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [180, 0]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Retrieve Unfiltered", "type": "main", "index": 0 }]] },
+    "Retrieve Unfiltered": { "main": [[{ "node": "Retrieve Filtered", "type": "main", "index": 0 }]] },
+    "Retrieve Filtered": { "main": [[{ "node": "Compare", "type": "main", "index": 0 }]] },
+    "Compare": { "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}

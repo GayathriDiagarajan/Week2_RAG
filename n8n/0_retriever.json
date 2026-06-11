@@ -1,0 +1,177 @@
+{
+  "name": "0 - Retriever (Hybrid: dense + sparse + RRF + rerank)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "retrieve",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "f0000000-0000-0000-0000-000000000001",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-1200, 0],
+      "webhookId": "retrieve",
+      "notes": "Shared retrieval service. POST { query, topK, docType }. Returns dense, sparse, fused (RRF) and reranked orders."
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.pinecone.io/indexes/testcases",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [ { "name": "X-Pinecone-API-Version", "value": "2025-04" } ] },
+        "options": {}
+      },
+      "id": "f0000000-0000-0000-0000-000000000002",
+      "name": "Get Dense Host",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-1000, 0],
+      "notes": "Header Auth credential (Api-Key = Pinecone key). Dense index host."
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.pinecone.io/indexes/testcases-sparse",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [ { "name": "X-Pinecone-API-Version", "value": "2025-04" } ] },
+        "options": {}
+      },
+      "id": "f0000000-0000-0000-0000-000000000003",
+      "name": "Get Sparse Host",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-800, 0],
+      "notes": "Sparse index host (created by ingest_sparse.py)."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.cohere.com/v2/embed",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "cohereApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'embed-english-v3.0', texts: [$('Webhook').first().json.body.query], input_type: 'search_query', embedding_types: ['float'] }) }}",
+        "options": {}
+      },
+      "id": "f0000000-0000-0000-0000-000000000004",
+      "name": "Cohere Embed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-600, 0],
+      "notes": "Dense query embedding (search_query). Select Cohere credential."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://{{ $('Get Dense Host').first().json.host }}/query",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [ { "name": "X-Pinecone-API-Version", "value": "2025-04" } ] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify(Object.assign({ vector: $('Cohere Embed').first().json.embeddings.float[0], topK: 30, includeMetadata: true }, ($('Webhook').first().json.body.docType ? { filter: { docType: { $eq: $('Webhook').first().json.body.docType } } } : {}))) }}",
+        "options": {}
+      },
+      "id": "f0000000-0000-0000-0000-000000000005",
+      "name": "Dense Query",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-400, -120],
+      "notes": "Dense (semantic) search, top-30 candidates."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://{{ $('Get Sparse Host').first().json.host }}/records/namespaces/__default__/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [ { "name": "X-Pinecone-API-Version", "value": "2025-04" } ] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ query: Object.assign({ top_k: 30, inputs: { text: $('Webhook').first().json.body.query } }, ($('Webhook').first().json.body.docType ? { filter: { docType: { $eq: $('Webhook').first().json.body.docType } } } : {})), fields: ['source', 'docType', 'chunk_text'] }) }}",
+        "options": {}
+      },
+      "id": "f0000000-0000-0000-0000-000000000006",
+      "name": "Sparse Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-400, 120],
+      "notes": "Sparse (keyword) search via integrated pinecone-sparse-english-v0, top-30."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Reciprocal Rank Fusion (RRF) of dense + sparse results, keyed by source document.\nconst dense = ($('Dense Query').first().json.matches) || [];\nconst sparseHits = ((($('Sparse Search').first().json) || {}).result || {}).hits || [];\nconst denseList = dense.map((m, i) => ({\n  source: (m.metadata && m.metadata.source) || m.id,\n  docType: (m.metadata && m.metadata.docType) || null,\n  text: String((m.metadata && (m.metadata.text || m.metadata.pageContent)) || ''),\n  score: typeof m.score === 'number' ? Number(m.score.toFixed(4)) : null,\n  rank: i + 1,\n}));\nconst sparseList = sparseHits.map((h, i) => ({\n  source: (h.fields && h.fields.source) || h._id,\n  docType: (h.fields && h.fields.docType) || null,\n  text: String((h.fields && h.fields.chunk_text) || ''),\n  score: typeof h._score === 'number' ? Number(h._score.toFixed(4)) : null,\n  rank: i + 1,\n}));\nconst K = 60;\nconst agg = {};\nfunction add(list, which) {\n  const seen = new Set();\n  list.forEach(d => {\n    const s = d.source;\n    if (seen.has(s)) return;\n    seen.add(s);\n    if (!agg[s]) agg[s] = { source: s, docType: d.docType, text: d.text, denseRank: null, denseScore: null, sparseRank: null, sparseScore: null, rrf: 0 };\n    agg[s].rrf += 1 / (K + d.rank);\n    if (d.text && d.text.length > (agg[s].text || '').length) agg[s].text = d.text;\n    if (!agg[s].docType && d.docType) agg[s].docType = d.docType;\n    if (which === 'dense') { agg[s].denseRank = d.rank; agg[s].denseScore = d.score; }\n    else { agg[s].sparseRank = d.rank; agg[s].sparseScore = d.score; }\n  });\n}\nadd(denseList, 'dense');\nadd(sparseList, 'sparse');\nlet fused = Object.values(agg).sort((a, b) => b.rrf - a.rrf).map((d, i) => ({ ...d, rrf: Number(d.rrf.toFixed(5)), fusedRank: i + 1 }));\nfused = fused.slice(0, 12);\nconst body = $('Webhook').first().json.body || {};\nreturn [{ json: { query: body.query || '', topK: Number(body.topK) || 6, dense: denseList, sparse: sparseList, fused, documents: fused.map(f => f.text) } }];"
+      },
+      "id": "f0000000-0000-0000-0000-000000000007",
+      "name": "RRF Fuse",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-180, 0]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.cohere.com/v2/rerank",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "cohereApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ model: 'rerank-v3.5', query: $json.query, documents: $json.documents, top_n: Math.min(Number($json.topK) || 6, ($json.documents || []).length) }) }}",
+        "options": {}
+      },
+      "id": "f0000000-0000-0000-0000-000000000008",
+      "name": "Cohere Rerank",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [40, 0],
+      "notes": "Reranks the fused candidates to the final top-K. Select Cohere credential."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Assemble the final response: dense, sparse, fused and reranked orders.\nconst f = $('RRF Fuse').first().json;\nconst fused = f.fused || [];\nconst rr = ($input.first().json.results) || [];\nconst reranked = rr.map((r, i) => {\n  const d = fused[r.index] || {};\n  return {\n    rank: i + 1,\n    rerankScore: Number((r.relevance_score ?? 0).toFixed(4)),\n    source: d.source,\n    docType: d.docType,\n    fusedRank: d.fusedRank,\n    denseRank: d.denseRank,\n    sparseRank: d.sparseRank,\n    rrf: d.rrf,\n    snippet: String(d.text || '').replace(/\\s+/g, ' ').slice(0, 280),\n    content: d.text || '',\n  };\n}).slice(0, Number(f.topK) || 6);\nreturn [{ json: {\n  query: f.query,\n  dense: (f.dense || []).map(({ rank, score, source, docType }) => ({ rank, score, source, docType })),\n  sparse: (f.sparse || []).map(({ rank, score, source, docType }) => ({ rank, score, source, docType })),\n  fused: fused.map(({ fusedRank, rrf, source, docType, denseRank, sparseRank }) => ({ fusedRank, rrf, source, docType, denseRank, sparseRank })),\n  reranked,\n} }];"
+      },
+      "id": "f0000000-0000-0000-0000-000000000009",
+      "name": "Format",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [260, 0]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      },
+      "id": "f0000000-0000-0000-0000-00000000000a",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [480, 0]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Get Dense Host", "type": "main", "index": 0 }]] },
+    "Get Dense Host": { "main": [[{ "node": "Get Sparse Host", "type": "main", "index": 0 }]] },
+    "Get Sparse Host": { "main": [[{ "node": "Cohere Embed", "type": "main", "index": 0 }]] },
+    "Cohere Embed": { "main": [[{ "node": "Dense Query", "type": "main", "index": 0 }]] },
+    "Dense Query": { "main": [[{ "node": "Sparse Search", "type": "main", "index": 0 }]] },
+    "Sparse Search": { "main": [[{ "node": "RRF Fuse", "type": "main", "index": 0 }]] },
+    "RRF Fuse": { "main": [[{ "node": "Cohere Rerank", "type": "main", "index": 0 }]] },
+    "Cohere Rerank": { "main": [[{ "node": "Format", "type": "main", "index": 0 }]] },
+    "Format": { "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}

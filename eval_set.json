@@ -1,0 +1,15 @@
+[
+  { "query": "Create a lead from the New button and save it", "expected": ["new-button"], "domain": "Salesforce", "type": "normal" },
+  { "query": "Full quote for a new commercial property owner customer", "expected": ["ur-fq-cpo"], "domain": "Insurance", "type": "normal" },
+  { "query": "Create a lead using global actions", "expected": ["global-actions"], "domain": "Salesforce", "type": "normal" },
+
+  { "query": "enrol a prospective buyer into the platform", "expected": ["creata-a-lead"], "domain": "Salesforce", "type": "semantic (breaks sparse)" },
+  { "query": "log a new sales prospect record", "expected": ["creata-a-lead"], "domain": "Salesforce", "type": "semantic (breaks sparse)" },
+  { "query": "produce an insurance premium estimate for a business premises", "expected": ["ur-fq-cpo"], "domain": "Insurance", "type": "semantic (breaks sparse)" },
+  { "query": "work out cover pricing for a shop building owner", "expected": ["ur-fq-cpo"], "domain": "Insurance", "type": "semantic (breaks sparse)" },
+
+  { "query": "UR_FQ_CPO_TC_97", "expected": ["ur-fq-cpo-tc-97"], "domain": "Insurance", "type": "keyword (breaks dense)" },
+  { "query": "UR_FQ_CPO_TC_171", "expected": ["ur-fq-cpo-tc-171"], "domain": "Insurance", "type": "keyword (breaks dense)" },
+  { "query": "TC 108 delete campaign for a lead", "expected": ["tc-108"], "domain": "Salesforce", "type": "keyword (breaks dense)" },
+  { "query": "charlie chapli Atos Save and New", "expected": ["creata-a-lead"], "domain": "Salesforce", "type": "keyword (breaks dense)" }
+]

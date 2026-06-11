@@ -1,0 +1,62 @@
+{
+  "name": "3 - RAG Lab (Dense vs Sparse vs Hybrid)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "rag-lab",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "b0000000-0000-0000-0000-000000000001",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [-600, 0],
+      "webhookId": "rag-lab",
+      "notes": "POST { query, topN }. Thin wrapper over the shared retriever to expose every stage."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://localhost:5678/webhook/retrieve",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ query: $json.body.query, topK: Number($json.body.topN) || 12 }) }}",
+        "options": {}
+      },
+      "id": "b0000000-0000-0000-0000-000000000002",
+      "name": "Retrieve (hybrid)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-380, 0],
+      "notes": "Calls 0 - Retriever. No credentials needed."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "const d = $input.first().json;\nconst body = $('Webhook').first().json.body || {};\nreturn [{ json: {\n  query: body.query || '',\n  params: { embeddingModel: 'embed-english-v3.0', sparseModel: 'pinecone-sparse-english-v0', fusion: 'RRF (k=60)', reranker: 'cohere rerank-v3.5', topN: Number(body.topN) || 12 },\n  dense: d.dense || [],\n  sparse: d.sparse || [],\n  fused: d.fused || [],\n  reranked: d.reranked || [],\n} }];"
+      },
+      "id": "b0000000-0000-0000-0000-000000000003",
+      "name": "Format",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [-160, 0]
+    },
+    {
+      "parameters": { "respondWith": "json", "responseBody": "={{ $json }}", "options": {} },
+      "id": "b0000000-0000-0000-0000-000000000004",
+      "name": "Respond to Webhook",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [60, 0]
+    }
+  ],
+  "connections": {
+    "Webhook": { "main": [[{ "node": "Retrieve (hybrid)", "type": "main", "index": 0 }]] },
+    "Retrieve (hybrid)": { "main": [[{ "node": "Format", "type": "main", "index": 0 }]] },
+    "Format": { "main": [[{ "node": "Respond to Webhook", "type": "main", "index": 0 }]] }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}

@@ -1,0 +1,83 @@
+{
+  "name": "4 - Pinecone Explorer (raw REST)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "c0000000-0000-0000-0000-000000000001",
+      "name": "When clicking Execute",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [-400, 0]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.pinecone.io/indexes/testcases",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "X-Pinecone-API-Version", "value": "2025-04" }
+          ]
+        },
+        "options": {}
+      },
+      "id": "c0000000-0000-0000-0000-000000000002",
+      "name": "Describe Index (control plane)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [-160, 0],
+      "notes": "Create an n8n 'Header Auth' credential: Name = Api-Key, Value = your Pinecone API key. Returns metric, dimension, host, status."
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://{{ $json.host }}/describe_index_stats",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "X-Pinecone-API-Version", "value": "2025-04" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "{}",
+        "options": {}
+      },
+      "id": "c0000000-0000-0000-0000-000000000003",
+      "name": "Index Stats (data plane)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [80, 0],
+      "notes": "Uses the host from the previous node. Returns totalVectorCount, dimension, and namespaces. Use the SAME Header Auth credential."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Tidy summary of your vector DB for studying.\nconst index = $('Describe Index (control plane)').first().json;\nconst stats = $input.first().json;\nconst spec = index.spec || {};\nconst serverless = spec.serverless || {};\nconst namespaces = stats.namespaces || {};\nconst nsSummary = Object.entries(namespaces).map(([name, v]) => ({ namespace: name || '(default)', vectors: v.vectorCount ?? v.recordCount ?? null }));\nreturn [{ json: {\n  indexName: index.name,\n  metric: index.metric,\n  dimension: index.dimension,\n  host: index.host,\n  status: index.status,\n  cloud: serverless.cloud,\n  region: serverless.region,\n  totalVectors: stats.totalVectorCount ?? stats.totalRecordCount ?? null,\n  indexFullness: stats.indexFullness ?? null,\n  namespaces: nsSummary,\n} }];"
+      },
+      "id": "c0000000-0000-0000-0000-000000000004",
+      "name": "Summary",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [320, 0],
+      "notes": "Reads metric/dimension from the control plane + vector counts from the data plane."
+    }
+  ],
+  "connections": {
+    "When clicking Execute": {
+      "main": [[{ "node": "Describe Index (control plane)", "type": "main", "index": 0 }]]
+    },
+    "Describe Index (control plane)": {
+      "main": [[{ "node": "Index Stats (data plane)", "type": "main", "index": 0 }]]
+    },
+    "Index Stats (data plane)": {
+      "main": [[{ "node": "Summary", "type": "main", "index": 0 }]]
+    }
+  },
+  "settings": { "executionOrder": "v1" },
+  "pinData": {}
+}
